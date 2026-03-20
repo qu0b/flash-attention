@@ -305,7 +305,7 @@ def _flash_attn_fwd(
     tile_mn: Optional[Tuple[int, int]] = None,
     mma_pv_is_rs: Optional[bool] = None,
     intra_wg_overlap: Optional[bool] = None,
-    num_threads: int = 384,
+    num_threads: Optional[int] = None,
     num_splits: int = 1,
     pack_gqa: Optional[bool] = None,
     _arch: Optional[int] = None,
@@ -451,9 +451,12 @@ def _flash_attn_fwd(
     # In fake mode (CPU-only compilation), use a fake stream placeholder.
     current_stream = cute.runtime.make_fake_stream(use_tvm_ffi_env_stream=True)
 
-    # SM80/SM120: uses SM80 MMA, 128 threads (4 warps)
-    if arch // 10 in [8, 12]:
-        num_threads = 128
+    # SM80/SM120: uses SM80 MMA, default 128 threads (4 warps)
+    if num_threads is None:
+        if arch // 10 in [8, 12]:
+            num_threads = 128
+        else:
+            num_threads = 384
 
     fwd_cfg = FwdConfig(128, 128, True, True)  # default
     if tile_mn is None:
@@ -962,19 +965,19 @@ def _flash_attn_bwd(
     softcap: float = 0.0,
     window_size_left: Optional[int] = None,
     window_size_right: Optional[int] = None,
-    m_block_size: int = 64,
-    n_block_size: int = 128,
-    num_threads: int = 256,
+    m_block_size: Optional[int] = None,
+    n_block_size: Optional[int] = None,
+    num_threads: Optional[int] = None,
     pack_gqa: bool = False,
-    num_stages_Q: int = 2,
-    num_stages_dO: int = 2,
-    SdP_swapAB: bool = False,
-    dKV_swapAB: bool = False,
-    dQ_swapAB: bool = False,
-    AtomLayoutMSdP: int = 2,
-    AtomLayoutNdKV: int = 2,
-    AtomLayoutMdQ: int = 2,
-    V_in_regs: bool = False,
+    num_stages_Q: Optional[int] = None,
+    num_stages_dO: Optional[int] = None,
+    SdP_swapAB: Optional[bool] = None,
+    dKV_swapAB: Optional[bool] = None,
+    dQ_swapAB: Optional[bool] = None,
+    AtomLayoutMSdP: Optional[int] = None,
+    AtomLayoutNdKV: Optional[int] = None,
+    AtomLayoutMdQ: Optional[int] = None,
+    V_in_regs: Optional[bool] = None,
     cu_seqlens_q: Optional[torch.Tensor] = None,
     cu_seqlens_k: Optional[torch.Tensor] = None,
     seqused_q: Optional[torch.Tensor] = None,
@@ -1003,30 +1006,43 @@ def _flash_attn_bwd(
     )
 
     if arch // 10 == 12:
-        # SM120: uses SM80 MMA with 99 KB SMEM, 128 threads (4 warps).
-        m_block_size = 64
-        n_block_size = 64
-        if head_dim <= 64:
-            num_stages_Q = 2
-            num_stages_dO = 2
-        else:
-            num_stages_Q = 1
-            num_stages_dO = 1
-        SdP_swapAB = False
-        dKV_swapAB = False
-        dQ_swapAB = False
-        AtomLayoutMSdP = 4
-        AtomLayoutNdKV = 4
-        AtomLayoutMdQ = 4
-        V_in_regs = False
+        # SM120: uses SM80 MMA with 99 KB SMEM. Defaults can be overridden via kwargs.
+        if m_block_size is None: m_block_size = 64
+        if n_block_size is None: n_block_size = 64
+        if num_stages_Q is None: num_stages_Q = 2 if head_dim <= 64 else 1
+        if num_stages_dO is None: num_stages_dO = 2 if head_dim <= 64 else 1
+        if SdP_swapAB is None: SdP_swapAB = False
+        if dKV_swapAB is None: dKV_swapAB = False
+        if dQ_swapAB is None: dQ_swapAB = False
+        if AtomLayoutMSdP is None: AtomLayoutMSdP = 4
+        if AtomLayoutNdKV is None: AtomLayoutNdKV = 4
+        if AtomLayoutMdQ is None: AtomLayoutMdQ = 4
+        if V_in_regs is None: V_in_regs = False
+        if num_threads is None: num_threads = 128
         dQ_single_wg = False
         cluster_size = 1
         use_2cta_instrs = False
-        num_threads = 128
         assert not (block_sparse_tensors is not None), "Block sparsity backward not supported on SM 12.0"
         assert score_mod is None and score_mod_bwd is None, "score_mod backward not supported on SM 12.0"
         assert mask_mod is None, "mask_mod backward not supported on SM 12.0"
         assert deterministic is False, "deterministic backward not supported on SM 12.0"
+    elif arch // 10 == 8:
+        # SM80: apply original defaults for parameters that are now Optional[None]
+        if m_block_size is None: m_block_size = 64
+        if n_block_size is None: n_block_size = 128
+        if num_threads is None: num_threads = 256
+        if num_stages_Q is None: num_stages_Q = 2
+        if num_stages_dO is None: num_stages_dO = 2
+        if SdP_swapAB is None: SdP_swapAB = False
+        if dKV_swapAB is None: dKV_swapAB = False
+        if dQ_swapAB is None: dQ_swapAB = False
+        if AtomLayoutMSdP is None: AtomLayoutMSdP = 2
+        if AtomLayoutNdKV is None: AtomLayoutNdKV = 2
+        if AtomLayoutMdQ is None: AtomLayoutMdQ = 2
+        if V_in_regs is None: V_in_regs = False
+        dQ_single_wg = False
+        cluster_size = 1
+        use_2cta_instrs = False
     elif arch // 10 == 9:
         cfg = _tile_size_bwd_sm90(head_dim, head_dim_v, causal, local)
         m_block_size = cfg.m_block_size
