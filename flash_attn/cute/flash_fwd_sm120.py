@@ -12,8 +12,8 @@ from flash_attn.cute.flash_fwd import FlashAttentionForwardSm80
 
 
 class FlashAttentionForwardSm120(FlashAttentionForwardSm80):
-    # Keep arch = 80 to use CpAsync code paths (no TMA for output).
-    # The compilation target is determined by the GPU at compile time, not this field.
+    # Keep arch = 80 so that use_tma_O resolves to False (80 < 90).
+    # The actual compilation target comes from get_arch_enum() at JIT time.
     arch = 80
 
     @staticmethod

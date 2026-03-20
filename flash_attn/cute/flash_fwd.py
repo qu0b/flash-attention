@@ -386,7 +386,7 @@ class FlashAttentionForwardBase:
             else:
                 pack_gqa.store_LSE(mLSE_cur, lse, tiled_mma, tidx, m_block, seqlen.seqlen_q)
 
-        ragged = self.use_tma_O and (seqlen.has_cu_seqlens_q or seqlen.has_seqused_q)
+        ragged = const_expr(self.use_tma_O) and (seqlen.has_cu_seqlens_q or seqlen.has_seqused_q)
         mO_cur = seqlen.offset_batch_Q(mO, batch_idx, dim=3, ragged=ragged)[None, None, head_idx]
         # thr_mma = tiled_mma.get_slice(tidx)
         # taccOgO = thr_mma.partition_C(gO)
@@ -652,8 +652,10 @@ class FlashAttentionForwardSm80(FlashAttentionForwardBase):
         self.num_producer_threads = self.num_threads
         self.num_Q_load_threads = self.num_threads
         self.num_epilogue_threads = self.num_threads
-        # self.use_tma_O = self.arch >= 90 and mCuSeqlensQ is None
-        self.use_tma_O = self.arch >= Arch.sm_90
+        # SM120 has arch >= sm_90 numerically but lacks WGMMA/TMA-for-output.
+        # Check the class-level arch field (set to 80 for SM80/SM120 paths)
+        # rather than the runtime GPU arch from get_arch_enum().
+        self.use_tma_O = type(self).arch >= Arch.sm_90 if isinstance(type(self).arch, Arch) else type(self).arch >= 90
         self._setup_attributes()
         SharedStorage = self._get_shared_storage_cls()
         mQ, mK, mV, mO = [assume_tensor_aligned(t) for t in (mQ, mK, mV, mO)]
