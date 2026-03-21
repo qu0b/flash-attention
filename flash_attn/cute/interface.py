@@ -1006,11 +1006,21 @@ def _flash_attn_bwd(
     )
 
     if arch // 10 == 12:
-        # SM120: uses SM80 MMA with 99 KB SMEM. Defaults can be overridden via kwargs.
+        # SM120: uses SM80 MMA with 99 KB SMEM (101376 bytes).
+        # Tuned config: 256 threads (8 warps), 2-stage Q pipeline, dynamic n_block.
+        #
+        # SMEM budget (including PdS buffer = m_block * n_block * 2 bytes):
+        #   d<=64, n=128: Q(8K)+dO(8K)+K(16K)+V(16K)+PdS(16K) = 64KB
+        #   d<=96, n=64:  Q(12K)+dO(12K)+K(12K)+V(12K)+PdS(8K) = 56KB (2-stage Q+dO: 80KB)
+        #   d=128, n=64:  Q(16K)+dO(16K)+K(16K)+V(16K)+PdS(8K) = 72KB (2-stage Q: 88KB)
+        #
+        # Note: can_implement() does not account for PdS, so n=128 appears valid
+        # for d>64 but actually overflows (96KB data + 16KB PdS = 112KB > 99KB).
         if m_block_size is None: m_block_size = 64
-        if n_block_size is None: n_block_size = 64
-        if num_stages_Q is None: num_stages_Q = 2 if head_dim <= 64 else 1
-        if num_stages_dO is None: num_stages_dO = 2 if head_dim <= 64 else 1
+        if n_block_size is None:
+            n_block_size = 128 if head_dim <= 64 else 64
+        if num_stages_Q is None: num_stages_Q = 2
+        if num_stages_dO is None: num_stages_dO = 2 if head_dim <= 96 else 1
         if SdP_swapAB is None: SdP_swapAB = False
         if dKV_swapAB is None: dKV_swapAB = False
         if dQ_swapAB is None: dQ_swapAB = False
@@ -1018,7 +1028,7 @@ def _flash_attn_bwd(
         if AtomLayoutNdKV is None: AtomLayoutNdKV = 4
         if AtomLayoutMdQ is None: AtomLayoutMdQ = 4
         if V_in_regs is None: V_in_regs = False
-        if num_threads is None: num_threads = 128
+        if num_threads is None: num_threads = 256
         dQ_single_wg = False
         cluster_size = 1
         use_2cta_instrs = False
